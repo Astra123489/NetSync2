@@ -42,6 +42,20 @@ function Write-NSLog {
     } catch { }
 }
 
+function Get-NSWiredAdapterCandidates {
+    # Physical wired Ethernet adapters only. Excludes Wi-Fi, USB tethering (RNDIS),
+    # VPNs/virtual adapters, and Bluetooth - so the cable link never resolves to
+    # the laptop's Wi-Fi or the PC's Tablet tether by accident.
+    Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object {
+        $_.Virtual -ne $true -and
+        $_.PhysicalMediaType -eq '802.3' -and
+        $_.Name -notmatch $script:NSVirtualPattern -and
+        $_.InterfaceDescription -notmatch $script:NSVirtualPattern -and
+        $_.Name -notmatch 'Wi-?Fi|Wireless|WLAN|Bluetooth|Tether' -and
+        $_.InterfaceDescription -notmatch 'RNDIS|Remote NDIS|Wi-?Fi|Wireless|WLAN|802\.11|Bluetooth|Tether'
+    } | Sort-Object @{ Expression = { if ($_.Status -eq 'Up') { 0 } else { 1 } } }, @{ Expression = { if ($_.Name -match '^Ethernet') { 0 } else { 1 } } }, ifIndex
+}
+
 function Get-NSPrivateAdapter {
     param($Config)
     $name = [string]$Config.PrivateAdapter
@@ -49,9 +63,9 @@ function Get-NSPrivateAdapter {
         $a = Get-NetAdapter -Name $name -ErrorAction SilentlyContinue
         if ($a) { return $a }
     }
-    return Get-NetAdapter -ErrorAction SilentlyContinue |
-        Where-Object { $_.Status -eq 'Up' -and $_.Name -notmatch $script:NSVirtualPattern -and $_.InterfaceDescription -notmatch $script:NSVirtualPattern } |
-        Sort-Object ifIndex | Select-Object -First 1
+    # Configured name does not exist on this PC (for example a different adapter
+    # name than was recorded). Fall back only to a real wired Ethernet adapter.
+    return Get-NSWiredAdapterCandidates | Select-Object -First 1
 }
 
 function Get-NSPublicAdapter {

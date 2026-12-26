@@ -25,6 +25,8 @@ if ($null -ne $config.UdpPort) { $script:UdpPort = [int]$config.UdpPort }
 $script:UdpGroupText = 'ff02::137:1938'
 $script:UdpSocket = $null
 $script:UdpIfIndex = 0
+$script:LastTransportAttempt = [datetime]::MinValue
+$script:TransportWarned = $false
 $script:PeerReplyCache = @{}
 
 function Send-NSResponse {
@@ -74,6 +76,41 @@ function Receive-NSUdpDatagram {
         return $null
     }
     return [pscustomobject]@{ Data = $obj; Remote = $remote }
+}
+
+function Initialize-NSPeerTransport {
+    param($Config)
+    $script:LastTransportAttempt = Get-Date
+    try {
+        $privAdapter = Get-NSPrivateAdapter -Config $Config
+        if (-not $privAdapter) { throw 'No wired Ethernet adapter found.' }
+        $ifIndex = [int]$privAdapter.ifIndex
+        if ($ifIndex -le 0) { throw "Adapter '$($privAdapter.Name)' has no interface index." }
+
+        $udp = New-Object System.Net.Sockets.Socket([System.Net.Sockets.AddressFamily]::InterNetworkV6, [System.Net.Sockets.SocketType]::Dgram, [System.Net.Sockets.ProtocolType]::Udp)
+        try {
+            $udp.SetSocketOption([System.Net.Sockets.SocketOptionLevel]::Socket, [System.Net.Sockets.SocketOptionName]::ReuseAddress, $true)
+            $udp.Bind((New-Object System.Net.IPEndPoint([System.Net.IPAddress]::IPv6Any, $script:UdpPort)))
+            $group = [System.Net.IPAddress]::Parse($script:UdpGroupText)
+            $mcastOpt = New-Object System.Net.Sockets.IPv6MulticastOption($group, [long]$ifIndex)
+            $udp.SetSocketOption([System.Net.Sockets.SocketOptionLevel]::IPv6, [System.Net.Sockets.SocketOptionName]::AddMembership, $mcastOpt)
+        } catch {
+            try { $udp.Close() } catch { }
+            throw
+        }
+
+        $script:UdpIfIndex = $ifIndex
+        $script:UdpSocket = $udp
+        $script:TransportWarned = $false
+        Write-NSLog "NetSync2 peer transport listening on [$($script:UdpGroupText)]:$($script:UdpPort) via '$($privAdapter.Name)' (ifIndex $ifIndex)."
+        return $true
+    } catch {
+        if (-not $script:TransportWarned) {
+            Write-NSLog "Peer transport not ready: $($_.Exception.Message) (will keep retrying; local UI stays available)." 'WARN'
+            $script:TransportWarned = $true
+        }
+        return $false
+    }
 }
 
 function Invoke-NSPeer {
@@ -669,26 +706,9 @@ try {
     exit 1
 }
 
-# UDP multicast peer transport
-try {
-    $privAdapter = Get-NSPrivateAdapter -Config $config
-    if (-not $privAdapter) { throw 'Private Ethernet adapter not found.' }
-    $script:UdpIfIndex = [int]$privAdapter.ifIndex
-    if ($script:UdpIfIndex -le 0) { throw "Adapter '$($privAdapter.Name)' has no interface index." }
-
-    $udp = New-Object System.Net.Sockets.Socket([System.Net.Sockets.AddressFamily]::InterNetworkV6, [System.Net.Sockets.SocketType]::Dgram, [System.Net.Sockets.ProtocolType]::Udp)
-    $udp.SetSocketOption([System.Net.Sockets.SocketOptionLevel]::Socket, [System.Net.Sockets.SocketOptionName]::ReuseAddress, $true)
-    $udp.Bind((New-Object System.Net.IPEndPoint([System.Net.IPAddress]::IPv6Any, $script:UdpPort)))
-    $group = [System.Net.IPAddress]::Parse($script:UdpGroupText)
-    $mcastOpt = New-Object System.Net.Sockets.IPv6MulticastOption($group, [long]$script:UdpIfIndex)
-    $udp.SetSocketOption([System.Net.Sockets.SocketOptionLevel]::IPv6, [System.Net.Sockets.SocketOptionName]::AddMembership, $mcastOpt)
-    $script:UdpSocket = $udp
-    Write-NSLog "NetSync2 peer transport listening on [$($script:UdpGroupText)]:$($script:UdpPort) via '$($privAdapter.Name)' (ifIndex $($script:UdpIfIndex))."
-} catch {
-    Write-NSLog "Agent failed to start peer transport: $($_.Exception.Message)" 'ERROR'
-    try { $listener.Stop() } catch { }
-    exit 1
-}
+# UDP multicast peer transport (retried in the background if not ready yet;
+# a missing/disconnected cable must never take down the local UI API)
+[void](Initialize-NSPeerTransport -Config $config)
 
 $httpTask = $listener.GetContextAsync()
 $lastWatchdog = [datetime]::MinValue
@@ -723,6 +743,9 @@ while ($listener.IsListening) {
     $now = Get-Date
     if (($now - $lastWatchdog).TotalMilliseconds -ge 250) {
         $lastWatchdog = $now
+        if (-not $script:UdpSocket -and ($now - $script:LastTransportAttempt).TotalSeconds -ge 5) {
+            [void](Initialize-NSPeerTransport -Config $config)
+        }
         try { Invoke-NSWatchdog -Config $config }
         catch { Write-NSLog "Watchdog error: $($_.Exception.Message)" 'ERROR' }
     }

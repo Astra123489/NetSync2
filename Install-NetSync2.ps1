@@ -7,7 +7,7 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidateSet('pc', 'laptop')]
     [string]$Side,
-    [string]$PrivateAdapter = 'Ethernet',
+    [string]$PrivateAdapter = '',
     [string]$PreferredPublicAdapter = '',
     [string]$PairKey = 'netsync-pair',
     [switch]$NoStart
@@ -19,6 +19,14 @@ if (-not $isAdmin) { throw 'Please run this installer from an elevated PowerShel
 
 $baseDir = Join-Path $env:ProgramData 'NetSync2'
 $taskName = 'NetSync2Agent'
+$script:NSBaseDir = $baseDir
+. (Join-Path $PSScriptRoot 'NetSync2.Core.ps1')
+
+# Pick the real wired Ethernet adapter (name may be "Ethernet", "Ethernet 2", etc.)
+if (-not $PrivateAdapter) {
+    $detected = @(Get-NSWiredAdapterCandidates | Select-Object -First 1)
+    if ($detected.Count -gt 0) { $PrivateAdapter = [string]$detected[0].Name } else { $PrivateAdapter = 'Ethernet' }
+}
 
 if ($Side -eq 'pc') {
     $peerSide = 'laptop'
@@ -114,9 +122,6 @@ $sc.WorkingDirectory = $baseDir
 $sc.IconLocation = "$env:SystemRoot\System32\netshell.dll,0"
 $sc.Description = 'NetSync - share internet between two computers over Ethernet'
 $sc.Save()
-
-$script:NSBaseDir = $baseDir
-. (Join-Path $baseDir 'NetSync2.Core.ps1')
 
 $agentState = 'not started (-NoStart)'
 if (-not $NoStart) {

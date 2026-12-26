@@ -114,7 +114,7 @@ powershell -ExecutionPolicy Bypass -File .\Install-NetSync2.ps1 -Side laptop -Pa
 ```
 
 Both sides must use the same `-PairKey` (default `netsync-pair`). Options:
-- `-PrivateAdapter "Ethernet"` - adapter name of the cable link (default `Ethernet`; auto-detected if the name is not found)
+- `-PrivateAdapter "Ethernet"` - adapter name of the cable link (by default the installer auto-detects the physical wired Ethernet adapter, whatever its name is, and ignores Wi-Fi and USB tethering adapters)
 - `-PreferredPublicAdapter "Wi-Fi"` - internet adapter to prefer (defaults: PC `Tablet`, laptop `Wi-Fi`; any adapter with a default route is used as fallback)
 - `-NoStart` - install without starting the agent
 
@@ -164,6 +164,12 @@ Peer RPC is internal to the agents over IPv6 link-local multicast UDP `19385` (J
 
 ## Troubleshooting
 - **Log**: `C:\ProgramData\NetSync2\netsync2.log`
+- **"THIS PC: AGENT NOT RUNNING"**: the background agent is not answering on `127.0.0.1:19384`. Make sure you ran the installer from an **elevated** PowerShell, then run the diagnostic below. The agent log (`C:\ProgramData\NetSync2\netsync2.log`) records the exact startup error.
+- **Diagnostic report**: from an elevated PowerShell in this folder:
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\Diagnose-NetSync2.ps1
+  ```
+  It prints installed files, config/state, task state, agent processes, ports, local API test, firewall rule, adapters and the last log lines, and copies the whole report to the clipboard.
 - **Agent health**: `Invoke-RestMethod http://127.0.0.1:19384/ping`
 - **Peer reachable?** Check the **OTHER PC** card in the NetSync window. If it says NOT REACHABLE, check the cable, that the other PC is powered on, and on that PC: `Get-ScheduledTask NetSync2Agent` (State should be Running) and the log for `peer transport listening`.
 - **"OTHER PC: NOT REACHABLE"**: the peer agent is not replying on the Ethernet link. Make sure both PCs use the same `-PairKey`, the Ethernet cable is connected on both, and the firewall rule `NetSync2 Peer` exists on both. If you run a third-party firewall, allow UDP 19385 from link-local.
@@ -186,5 +192,6 @@ NetSync2\
   NetSync2.UI.ps1
   Install-NetSync2.ps1
   Uninstall-NetSync2.ps1
+  Diagnose-NetSync2.ps1
   README.md
 ```
